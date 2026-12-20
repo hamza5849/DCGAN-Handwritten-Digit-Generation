@@ -1,5 +1,6 @@
 
 import { useState } from "react";
+import * as ort from "onnxruntime-web";
 import "./App.css";
 
 function App() {
@@ -7,34 +8,113 @@ function App() {
   const [generatedImage, setGeneratedImage] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [session, setSession] = useState(null);
+
+  const loadModel = async () => {
+    if (session) return session;
+
+    const newSession = await ort.InferenceSession.create(
+      "/models/generator.onnx",
+      {
+        executionProviders: ["wasm"],
+      }
+    );
+
+    setSession(newSession);
+    return newSession;
+  };
 
   const generateDigits = async () => {
     setLoading(true);
     setError("");
 
     try {
-      const response = await fetch("http://127.0.0.1:5000/generate", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          num_images: numImages,
-        }),
-      });
+      const model = await loadModel();
 
-      const data = await response.json();
+      // Generate random noise for the DCGAN
+      const noise = new Float32Array(numImages * 100);
 
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to generate digits.");
+      for (let i = 0; i < noise.length; i++) {
+        // Standard normal distribution using Box-Muller
+        const u1 = Math.random() || 0.000001;
+        const u2 = Math.random();
+
+        noise[i] =
+          Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
       }
 
-      setGeneratedImage(`data:image/png;base64,${data.image}`);
+      const inputTensor = new ort.Tensor("float32", noise, [
+        numImages,
+        100,
+      ]);
+
+      const results = await model.run({
+        noise: inputTensor,
+      });
+
+      const output = results.generated_images.data;
+
+      // Create a canvas containing all generated digits
+      const columns = Math.min(4, numImages);
+      const rows = Math.ceil(numImages / columns);
+      const digitSize = 32;
+      const gap = 8;
+
+      const canvas = document.createElement("canvas");
+      canvas.width = columns * digitSize + (columns + 1) * gap;
+      canvas.height = rows * digitSize + (rows + 1) * gap;
+
+      const context = canvas.getContext("2d");
+
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (let imageIndex = 0; imageIndex < numImages; imageIndex++) {
+        const column = imageIndex % columns;
+        const row = Math.floor(imageIndex / columns);
+
+        const imageData = context.createImageData(digitSize, digitSize);
+
+        for (let pixel = 0; pixel < digitSize * digitSize; pixel++) {
+          const value = output[
+            imageIndex * digitSize * digitSize + pixel
+          ];
+
+          // Convert model output (-1 to 1) into grayscale (0 to 255)
+          const grayscale = Math.round(
+            Math.max(0, Math.min(255, (value + 1) * 127.5))
+          );
+
+          const offset = pixel * 4;
+
+          imageData.data[offset] = grayscale;
+          imageData.data[offset + 1] = grayscale;
+          imageData.data[offset + 2] = grayscale;
+          imageData.data[offset + 3] = 255;
+        }
+
+        const imageCanvas = document.createElement("canvas");
+        imageCanvas.width = digitSize;
+        imageCanvas.height = digitSize;
+
+        imageCanvas.getContext("2d").putImageData(imageData, 0, 0);
+
+        context.imageSmoothingEnabled = false;
+
+        context.drawImage(
+          imageCanvas,
+          gap + column * (digitSize + gap),
+          gap + row * (digitSize + gap),
+          digitSize,
+          digitSize
+        );
+      }
+
+      setGeneratedImage(canvas.toDataURL("image/png"));
     } catch (err) {
+      console.error("Generation error:", err);
       setError(
-        err.message === "Failed to fetch"
-          ? "Cannot connect to the backend. Make sure Flask is running."
-          : err.message
+        err.message || "Something went wrong while generating digits."
       );
     } finally {
       setLoading(false);
@@ -57,6 +137,7 @@ function App() {
           <span className="brand-icon">✦</span>
           <span>DigitGen AI</span>
         </div>
+
         <span className="model-badge">DCGAN Model</span>
       </header>
 
@@ -82,9 +163,10 @@ function App() {
               <h2>Generate new digits</h2>
               <p>Choose how many images you want to create.</p>
             </div>
+
             <span className="status-indicator">
               <span className="status-dot"></span>
-              Model ready
+              Browser-based AI
             </span>
           </div>
 
@@ -143,7 +225,9 @@ function App() {
                 <div className="placeholder">
                   <div className="placeholder-icon">✧</div>
                   <h3>Your results will appear here</h3>
-                  <p>Click Generate Digits to create your first images.</p>
+                  <p>
+                    Click Generate Digits to create your first images.
+                  </p>
                 </div>
               )}
             </div>
@@ -171,7 +255,7 @@ function App() {
         </section>
 
         <footer className="footer">
-          Built with React, Flask and PyTorch
+          Built with React, PyTorch and ONNX Runtime Web
         </footer>
       </main>
     </div>
